@@ -2,19 +2,43 @@ name: Candy Kingdom Android Build
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: true
+        default: v3.7.0
+  release:
+    types: [published]
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Prepare source
+      - name: Download game source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
-          echo "Repository is ready"
-          find . -maxdepth 3 -type f | head -100
+          set -e
+          mkdir -p "$RUNNER_TEMP/source" "$RUNNER_TEMP/unpacked"
+
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'Candy_Kingdom_3.7_PlayStore_PackageID_Fixed.zip' \
+            --dir "$RUNNER_TEMP/source"
+
+          unzip -q "$RUNNER_TEMP/source/Candy_Kingdom_3.7_PlayStore_PackageID_Fixed.zip" \
+            -d "$RUNNER_TEMP/unpacked"
+
+          PROJECT_DIR=$(dirname "$(find "$RUNNER_TEMP/unpacked" \
+            -name settings.gradle -o -name settings.gradle.kts | head -n 1)")
+
+          test -f "$PROJECT_DIR/gradlew"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -25,12 +49,21 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Check Gradle project
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Build APK and AAB
         run: |
-          if [ -f gradlew ]; then
-            chmod +x gradlew
-            ./gradlew --version
-          else
-            echo "Android source archive has not been installed yet."
-            exit 1
-          fi
+          cd "$PROJECT_DIR"
+          chmod +x gradlew
+          ./gradlew --no-daemon clean assembleDebug bundleRelease
+
+      - name: Upload build files
+        uses: actions/upload-artifact@v4
+        with:
+          name: Candy-Kingdom-Android
+          path: |
+            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+            ${{ env.PROJECT_DIR }}/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 30
